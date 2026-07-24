@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Central Oregon Air Quality</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: linear-gradient(160deg, #eef4fb 0%, #dbe7f5 100%);
+    color: #1a2433;
+    min-height: 100vh;
+  }
+  header {
+    padding: 28px 20px 18px;
+    text-align: center;
+  }
+  header h1 { margin: 0 0 4px; font-size: 1.6rem; letter-spacing: -0.02em; }
+  header p { margin: 0; color: #5a6b82; font-size: 0.95rem; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 0 16px 48px; }
+  .controls {
+    display: flex; gap: 10px; align-items: center; justify-content: center;
+    flex-wrap: wrap; margin: 8px 0 22px;
+  }
+  select, button {
+    font-size: 1rem; padding: 9px 14px; border-radius: 10px;
+    border: 1px solid #b9c8dc; background: #fff; color: #1a2433; cursor: pointer;
+  }
+  button:hover { background: #f2f6fb; }
+  .card {
+    background: #fff; border-radius: 18px; padding: 22px;
+    box-shadow: 0 8px 26px rgba(31, 59, 102, 0.10); margin-bottom: 18px;
+  }
+  .aqi-hero { text-align: center; padding: 30px 20px; color: #fff; }
+  .aqi-hero .value { font-size: 4.2rem; font-weight: 800; line-height: 1; }
+  .aqi-hero .label { font-size: 1.4rem; font-weight: 700; margin-top: 6px; }
+  .aqi-hero .sub { opacity: 0.92; margin-top: 8px; font-size: 0.95rem; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; }
+  .metric { background: #f5f8fc; border-radius: 12px; padding: 14px; text-align: center; }
+  .metric .m-val { font-size: 1.5rem; font-weight: 700; }
+  .metric .m-name { font-size: 0.8rem; color: #5a6b82; margin-top: 2px; text-transform: uppercase; letter-spacing: 0.03em; }
+  h2 { font-size: 1.1rem; margin: 4px 0 14px; }
+  .forecast { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; }
+  .day {
+    flex: 1 0 92px; text-align: center; border-radius: 12px; padding: 12px 8px; color: #fff;
+  }
+  .day .d-name { font-weight: 700; font-size: 0.85rem; }
+  .day .d-aqi { font-size: 1.7rem; font-weight: 800; margin: 6px 0 2px; }
+  .day .d-cat { font-size: 0.72rem; opacity: 0.95; }
+  .status { text-align: center; color: #5a6b82; padding: 30px; }
+  .err { color: #b3261e; }
+  footer { text-align: center; color: #7a8aa0; font-size: 0.82rem; padding: 10px 16px 30px; }
+  a { color: #2c6fd6; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🌲 Central Oregon Air Quality</h1>
+  <p>Current conditions &amp; multi-day forecast &middot; powered by Open-Meteo</p>
+</header>
+<div class="wrap">
+  <div class="controls">
+    <select id="city" aria-label="Choose a location"></select>
+    <button id="refresh">Refresh</button>
+  </div>
+  <div id="content"><div class="status">Loading air quality…</div></div>
+  <footer>
+    Data: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo Air Quality API</a>
+    (US EPA AQI). Updates hourly. Times shown in Pacific.
+    <div id="updated"></div>
+  </footer>
+</div>
+
+<script>
+const CITIES = [
+  { name: "Bend",      lat: 44.0582, lon: -121.3153 },
+  { name: "Redmond",   lat: 44.2726, lon: -121.1739 },
+  { name: "Prineville",lat: 44.2998, lon: -120.8345 },
+  { name: "Sisters",   lat: 44.2909, lon: -121.5492 },
+  { name: "Madras",    lat: 44.6332, lon: -121.1295 },
+  { name: "La Pine",   lat: 43.6704, lon: -121.5039 },
+  { name: "Sunriver",  lat: 43.8735, lon: -121.4390 },
+];
+
+// EPA US AQI categories
+function category(aqi) {
+  if (aqi == null || isNaN(aqi)) return { label: "Unknown", color: "#7a8aa0", advice: "No data available." };
+  if (aqi <= 50)  return { label: "Good",        color: "#2e9e4f", advice: "Air quality is satisfactory; enjoy the outdoors." };
+  if (aqi <= 100) return { label: "Moderate",     color: "#c9a227", advice: "Unusually sensitive people should consider limiting prolonged exertion." };
+  if (aqi <= 150) return { label: "Unhealthy for Sensitive Groups", color: "#e8730c", advice: "Sensitive groups should reduce prolonged or heavy outdoor exertion." };
+  if (aqi <= 200) return { label: "Unhealthy",    color: "#d1332e", advice: "Everyone may begin to experience health effects; limit outdoor exertion." };
+  if (aqi <= 300) return { label: "Very Unhealthy",color: "#8f3f97", advice: "Health alert: avoid outdoor activity." };
+  return { label: "Hazardous", color: "#7e0023", advice: "Emergency conditions; stay indoors." };
+}
+
+const citySel = document.getElementById("city");
+CITIES.forEach((c, i) => {
+  const o = document.createElement("option");
+  o.value = i; o.textContent = c.name; citySel.appendChild(o);
+});
+
+async function load() {
+  const c = CITIES[citySel.value];
+  const content = document.getElementById("content");
+  content.innerHTML = '<div class="status">Loading air quality for ' + c.name + '…</div>';
+  const url = "https://air-quality-api.open-meteo.com/v1/air-quality"
+    + "?latitude=" + c.lat + "&longitude=" + c.lon
+    + "&current=us_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,carbon_monoxide"
+    + "&hourly=us_aqi&forecast_days=5&timezone=America%2FLos_Angeles";
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const d = await res.json();
+    render(c, d);
+  } catch (e) {
+    content.innerHTML = '<div class="status err">Could not load data: ' + e.message
+      + '. Please try Refresh in a moment.</div>';
+  }
+}
+
+function render(c, d) {
+  const cur = d.current || {};
+  const aqi = Math.round(cur.us_aqi);
+  const cat = category(aqi);
+  const m = (v, u) => (v == null ? "–" : Math.round(v) + (u || ""));
+
+  // Daily forecast: max US AQI per calendar day from hourly series
+  const times = (d.hourly && d.hourly.time) || [];
+  const vals = (d.hourly && d.hourly.us_aqi) || [];
+  const byDay = {};
+  times.forEach((t, i) => {
+    const day = t.slice(0, 10);
+    const v = vals[i];
+    if (v == null) return;
+    byDay[day] = Math.max(byDay[day] ?? -1, v);
+  });
+  const days = Object.keys(byDay).sort().slice(0, 5);
+  const fmtDay = (iso) => {
+    const dt = new Date(iso + "T12:00:00");
+    return dt.toLocaleDateString("en-US", { weekday: "short", month: "numeric", day: "numeric" });
+  };
+
+  let forecastHtml = days.map(day => {
+    const a = Math.round(byDay[day]);
+    const ct = category(a);
+    return '<div class="day" style="background:' + ct.color + '">'
+      + '<div class="d-name">' + fmtDay(day) + '</div>'
+      + '<div class="d-aqi">' + a + '</div>'
+      + '<div class="d-cat">' + ct.label.replace("Unhealthy for Sensitive Groups", "Sensitive") + '</div>'
+      + '</div>';
+  }).join("");
+
+  document.getElementById("content").innerHTML =
+    '<div class="card aqi-hero" style="background:' + cat.color + '">'
+    +   '<div class="value">' + (isNaN(aqi) ? "–" : aqi) + '</div>'
+    +   '<div class="label">' + cat.label + '</div>'
+    +   '<div class="sub">' + c.name + ', Oregon &middot; ' + cat.advice + '</div>'
+    + '</div>'
+    + '<div class="card">'
+    +   '<h2>Pollutants right now</h2>'
+    +   '<div class="grid">'
+    +     metric(m(cur.pm2_5, " µg/m³"), "PM2.5")
+    +     metric(m(cur.pm10, " µg/m³"), "PM10")
+    +     metric(m(cur.ozone, " µg/m³"), "Ozone")
+    +     metric(m(cur.nitrogen_dioxide, " µg/m³"), "NO₂")
+    +     metric(m(cur.carbon_monoxide, " µg/m³"), "CO")
+    +   '</div>'
+    + '</div>'
+    + '<div class="card">'
+    +   '<h2>5-day forecast (daily peak AQI)</h2>'
+    +   '<div class="forecast">' + forecastHtml + '</div>'
+    + '</div>';
+
+  const upd = cur.time ? new Date(cur.time).toLocaleString("en-US", { timeZone: "America/Los_Angeles" }) : "";
+  document.getElementById("updated").textContent = upd ? ("Last reading: " + upd + " PT") : "";
+}
+
+function metric(val, name) {
+  return '<div class="metric"><div class="m-val">' + val + '</div><div class="m-name">' + name + '</div></div>';
+}
+
+citySel.addEventListener("change", load);
+document.getElementById("refresh").addEventListener("click", load);
+load();
+</script>
+</body>
+</html>
